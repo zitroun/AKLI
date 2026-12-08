@@ -15,6 +15,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -29,9 +30,15 @@ fun BarcodeCamera(
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
     val delivered = remember { AtomicBoolean(false) }
+    val providerRef = remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    val scannerRef = remember { mutableStateOf<BarcodeScanner?>(null) }
 
     DisposableEffect(Unit) {
-        onDispose { executor.shutdown() }
+        onDispose {
+            providerRef.value?.unbindAll()
+            scannerRef.value?.close()
+            executor.shutdown()
+        }
     }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -49,10 +56,12 @@ fun BarcodeCamera(
                     val providerFuture = ProcessCameraProvider.getInstance(ctx)
                     providerFuture.addListener({
                         val provider = providerFuture.get()
+                        providerRef.value = provider
                         val preview = Preview.Builder().build().also {
                             it.setSurfaceProvider(surfaceProvider)
                         }
                         val scanner = BarcodeScanning.getClient()
+                        scannerRef.value = scanner
                         val analysis = ImageAnalysis.Builder()
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .build()
