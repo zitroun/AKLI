@@ -266,7 +266,7 @@ class MainActivity : Activity() {
             while (true) {
                 while (reader.ready()) {
                     val line = reader.readLine() ?: break
-                    if (output.length < 18000) output.append(line).append('\\n')
+                    if (output.length < 18000) output.append(line).append('\n')
                 }
                 try {
                     val exit = process.exitValue()
@@ -275,7 +275,7 @@ class MainActivity : Activity() {
                 } catch (_: IllegalThreadStateException) {
                     if (System.currentTimeMillis() - started > 12000L) {
                         process.destroy()
-                        output.append("\\nانتهت مهلة الفحص.")
+                        output.append("\nانتهت مهلة الفحص.")
                         break
                     }
                     Thread.sleep(80)
@@ -283,7 +283,7 @@ class MainActivity : Activity() {
             }
             val text = output.toString().trim()
             if (text.isEmpty()) "لم يُرجع النظام معلومات قابلة للقراءة."
-            else "$text\\n\\nملاحظة: غياب iw أو منع قراءة ملفات التعريف لا يثبت عدم دعم STA+AP؛ قد تكون معلومات التعريف محجوبة من الشركة المصنّعة."
+            else "$text\n\nملاحظة: غياب iw أو منع قراءة ملفات التعريف لا يثبت عدم دعم STA+AP؛ قد تكون معلومات التعريف محجوبة من الشركة المصنّعة."
         } catch (e: Exception) {
             "تعذر إجراء الفحص دون Root: ${e.javaClass.simpleName}: ${e.message ?: "خطأ غير معروف"}"
         }
