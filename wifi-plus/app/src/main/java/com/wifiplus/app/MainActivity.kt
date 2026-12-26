@@ -2,6 +2,8 @@ package com.wifiplus.app
 
 import android.app.Activity
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -99,6 +101,7 @@ class MainActivity : Activity() {
         content.addView(hotspotOnlyButton, params())
         content.addView(rootButton, params())
         content.addView(rootReport, cardParams())
+        content.addView(button("نسخ التقرير") { copyReportToClipboard() }, params())
         content.addView(info(
             "لماذا لا يبدأ التمرير تلقائياً؟",
             "يجب أولاً التأكد من بقاء اتصال Wi-Fi قائماً أثناء تشغيل Hotspot وتحديد واجهة المصدر وواجهة نقطة الاتصال الفعلية. أسماء الواجهات تختلف بين الأجهزة. بعد الفحص يمكن بناء إعداد خاص بالجهاز مع زر تشغيل وإيقاف واستعادة القواعد السابقة؛ لا يمكن ضمان عمله إذا كان التعريف يمنع STA/AP."
@@ -277,6 +280,17 @@ class MainActivity : Activity() {
         }
         out.append("\nتنبيه: Android 8.1 لا يتيح للتطبيق العادي قراءة حالة SoftAP ومسارات التمرير كاملة عبر واجهة عامة. لذلك لا يُعد غياب شبكة Wi-Fi من هذه القائمة دليلاً قاطعاً على عجز العتاد عن STA/AP.")
         return out.toString()
+    }
+
+    private fun copyReportToClipboard() {
+        val reportText = rootReport.text?.toString()?.trim().orEmpty()
+        if (reportText.isEmpty()) {
+            android.widget.Toast.makeText(this, "لا يوجد تقرير لنسخه. سجّل الحالتين أولاً.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("WiFi Plus network report", reportText))
+        android.widget.Toast.makeText(this, "تم نسخ التقرير. يمكنك لصقه هنا في المحادثة.", android.widget.Toast.LENGTH_LONG).show()
     }
 
     private fun compareNetworkModes() {
