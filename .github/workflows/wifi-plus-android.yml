@@ -24,14 +24,13 @@ jobs:
           java-version: '17'
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
       - name: Build debug APK
         working-directory: wifi-plus
-        run: |
-          chmod +x gradlew 2>/dev/null || true
-          if [ -f gradlew ]; then ./gradlew --no-daemon assembleDebug; else
-            echo "Gradle wrapper is missing. Add gradlew and gradle/wrapper files to wifi-plus."
-            exit 1
-          fi
+        run: gradle --no-daemon assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
