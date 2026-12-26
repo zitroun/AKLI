@@ -17,6 +17,8 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.BufferedReader
+import java.io.InputStreamReader
 
 class MainActivity : Activity() {
     private lateinit var connection: TextView
@@ -24,8 +26,11 @@ class MainActivity : Activity() {
     private lateinit var deviceInfo: TextView
     private lateinit var explanation: TextView
     private lateinit var nextStep: TextView
+    private lateinit var rootReport: TextView
+    private lateinit var rootButton: Button
     private lateinit var connectivityManager: ConnectivityManager
     private var callback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var rootScanRunning = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,13 +59,15 @@ class MainActivity : Activity() {
         deviceInfo = makeText(14f, 0xFF52615C.toInt(), false)
         explanation = makeText(14f, 0xFF35423E.toInt(), false)
         nextStep = makeText(15f, 0xFF176B5B.toInt(), false)
+        rootReport = makeText(13f, 0xFF26332F.toInt(), false)
+        rootButton = button("فحص Root وواجهات الشبكة") { inspectRootEnvironment() }
 
         content.addView(connection, cardParams())
         content.addView(compatibility, cardParams())
         content.addView(deviceInfo, cardParams())
         content.addView(explanation, cardParams())
 
-        content.addView(heading("تشغيل Wi-Fi وHotspot معاً"), params())
+        content.addView(heading("الوضع العادي — دون Root"), params())
         content.addView(info(
             "الخطوة 1 — إعدادات الشركة المصنّعة",
             "افتح إعدادات نقطة الاتصال وابحث عن خيار مشاركة Wi-Fi أو Wi-Fi sharing أو مشاركة WLAN أو Wi-Fi repeater. أسماء الخيارات تختلف بين الشركات وإصدارات النظام."
@@ -77,26 +84,24 @@ class MainActivity : Activity() {
             openSettings(Intent(Settings.ACTION_WIFI_SETTINGS))
         }, params())
 
+        content.addView(heading("الوضع المتقدم — صلاحيات Root اختيارية"), params())
         content.addView(info(
-            "الخطوة 3 — إذا أوقف النظام إحدى الشبكتين",
-            "قد تمنع الشركة المصنّعة هذا التزامن أو تمنع تمرير الإنترنت. افحص تحديثات النظام الرسمية. لا يستطيع تطبيق عادي تجاوز قيود النظام أو إضافة دعم غير موجود في العتاد."
+            "ماذا يفعل الفحص؟",
+            "يطلب إذن Root من مدير الصلاحيات عند الضغط فقط، ثم يجري أوامر قراءة آمنة لا تغيّر إعدادات الهاتف: يتحقق من صلاحية Root، ويعرض أسماء واجهات الشبكة والمسارات وقواعد NAT وحالة تمرير IPv4. لن ينشئ قواعد توجيه أو يغيّر الشبكة في هذه المرحلة."
         ), params())
-        content.addView(button("فتح معلومات الهاتف") {
-            openSettings(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
-        }, params())
-
+        content.addView(rootButton, params())
+        content.addView(rootReport, cardParams())
         content.addView(info(
-            "خيارات متقدمة",
-            "قد يتوفر دعم عبر نظام أو Kernel مخصص لطراز محدد، أو عبر Root في بعض الأجهزة فقط. هذه الحلول غير مضمونة وقد تعرض البيانات أو أمان الهاتف للخطر؛ لن ينفذ التطبيق Root أو تفليشاً تلقائياً."
-        ), params())
-        content.addView(info(
-            "بديل عند عدم التوافق",
-            "استخدم راوتراً أو مقوّي إشارة يدعم وضع Repeater أو WISP؛ فهو يستطيع استقبال Wi-Fi وإعادة بث الإنترنت دون الاعتماد على قيود نقطة الاتصال في الهاتف."
+            "لماذا لا يبدأ التمرير تلقائياً؟",
+            "يجب أولاً التأكد من بقاء اتصال Wi-Fi قائماً أثناء تشغيل Hotspot وتحديد واجهة المصدر وواجهة نقطة الاتصال الفعلية. أسماء الواجهات تختلف بين الأجهزة. بعد الفحص يمكن بناء إعداد خاص بالجهاز مع زر تشغيل وإيقاف واستعادة القواعد السابقة؛ لا يمكن ضمان عمله إذا كان التعريف يمنع STA/AP."
         ), params())
 
         content.addView(heading("إعادة فحص الجهاز"), params())
         content.addView(button("إعادة الفحص الآن") { inspectDevice() }, params())
-        content.addView(nextStep, cardParams())
+        content.addView(info(
+            "بديل عند عدم التوافق",
+            "استخدم راوتراً أو مقوّي إشارة يدعم وضع Repeater أو WISP؛ فهو يستطيع استقبال Wi-Fi وإعادة بث الإنترنت دون الاعتماد على قيود نقطة الاتصال في الهاتف."
+        ), params())
 
         setContentView(ScrollView(this).apply {
             isFillViewport = true
@@ -171,15 +176,93 @@ class MainActivity : Activity() {
 
         connection.text = "الشبكات المكتشفة الآن:\nWi-Fi متصل: ${if (wifiConnected) "نعم" else "لا"} — إنترنت متحقق: ${if (validatedWifi) "نعم" else "لا"}\nبيانات الهاتف متصلة: ${if (cellularConnected) "نعم" else "لا"} — إنترنت متحقق: ${if (validatedCellular) "نعم" else "لا"}"
 
-        explanation.text = "مهم: هذا فحص للشبكات المتاحة ومؤشر التزامن الذي يعلنه النظام. لا يستطيع تطبيق عادي على كل إصدارات Android تشغيل Tethering برمجياً؛ فواجهات التحكم بتمرير الإنترنت محمية بصلاحيات النظام. كما أن دعم STA/AP لا يضمن أن الشركة تسمح بتمرير الإنترنت من Wi-Fi إلى Hotspot."
+        explanation.text = "مهم: هذا فحص للشبكات ومؤشر التزامن. لا يستطيع تطبيق عادي التحكم الكامل في Tethering على كل إصدارات Android؛ بعض واجهات التحكم محمية بصلاحيات النظام. ودعم STA/AP لا يضمن تمرير الإنترنت من Wi-Fi إلى Hotspot."
 
         nextStep.text = when {
             staApConcurrency == true ->
                 "الخطوة التالية: جرّب إعداد الشركة المصنّعة، ثم اختبر الإنترنت من جهاز متصل بالـHotspot."
             staApConcurrency == false ->
-                "الخطوة التالية: ابحث عن وضع Wi-Fi sharing الخاص بالشركة. إذا لم يوجد، فغالباً يلزم حل مخصص للطراز أو Repeater خارجي."
+                "الخطوة التالية: افحص خيار مشاركة Wi-Fi الخاص بالشركة. Root لا يستطيع تعويض غياب دعم الراديو أو التعريف."
             else ->
-                "الخطوة التالية: جرّب خيار مشاركة Wi-Fi في إعدادات الشركة ثم اختبر الاتصال من جهاز آخر. هذا الإصدار لا يستطيع حسم التوافق آلياً."
+                "الخطوة التالية: جرّب مشاركة Wi-Fi في إعدادات الشركة ثم اختبر الاتصال من جهاز آخر."
+        }
+    }
+
+    /**
+     * Read-only Root diagnostics. No routing, firewall, forwarding or tethering
+     * settings are modified. Every command is informational and bounded.
+     */
+    private fun inspectRootEnvironment() {
+        if (rootScanRunning) return
+        rootScanRunning = true
+        rootButton.isEnabled = false
+        rootReport.text = "جارٍ طلب إذن Root وفحص بيئة الشبكة… وافق من نافذة مدير Root إن ظهرت."
+        Thread {
+            val script = """
+                echo '=== ROOT IDENTITY ==='
+                id
+                echo '=== DEVICE ==='
+                getprop ro.product.manufacturer
+                getprop ro.product.model
+                getprop ro.build.version.release
+                echo '=== NETWORK LINKS ==='
+                ip -o link show 2>&1
+                echo '=== ADDRESSES ==='
+                ip -o addr show 2>&1
+                echo '=== ROUTES ==='
+                ip route show table all 2>&1
+                echo '=== RULES ==='
+                ip rule show 2>&1
+                echo '=== IPV4 FORWARD ==='
+                cat /proc/sys/net/ipv4/ip_forward 2>&1
+                echo '=== IPTABLES FILTER ==='
+                iptables -S 2>&1
+                echo '=== IPTABLES NAT ==='
+                iptables -t nat -S 2>&1
+                echo '=== NFTABLES ==='
+                command -v nft 2>&1
+            """.trimIndent()
+            val result = runRootReadOnly(script)
+            runOnUiThread {
+                rootReport.text = result
+                rootButton.isEnabled = true
+                rootScanRunning = false
+            }
+        }.start()
+    }
+
+    private fun runRootReadOnly(script: String): String {
+        return try {
+            val process = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            val started = System.currentTimeMillis()
+            while (true) {
+                while (reader.ready()) {
+                    val line = reader.readLine() ?: break
+                    if (output.length < 14000) output.append(line).append('\n')
+                }
+                try {
+                    val exit = process.exitValue()
+                    if (exit != 0 && output.isEmpty()) output.append("فشل أمر Root برمز: ").append(exit)
+                    break
+                } catch (_: IllegalThreadStateException) {
+                    if (System.currentTimeMillis() - started > 18000L) {
+                        process.destroy()
+                        output.append("\nانتهت مهلة الفحص.")
+                        break
+                    }
+                    Thread.sleep(100)
+                }
+            }
+            val text = output.toString().trim()
+            if (text.contains("uid=0")) {
+                "تم الحصول على Root بنجاح. الفحص للقراءة فقط ولا يغيّر إعدادات الشبكة.\n\n$text"
+            } else {
+                "لم يتم منح Root أو لا يوجد مدير Root مثبت. لم يتم إجراء أي تغيير.\n\n$text"
+            }
+        } catch (e: Exception) {
+            "تعذر تشغيل فحص Root: ${e.javaClass.simpleName}: ${e.message ?: "خطأ غير معروف"}\nلم يتم تغيير إعدادات الشبكة."
         }
     }
 
