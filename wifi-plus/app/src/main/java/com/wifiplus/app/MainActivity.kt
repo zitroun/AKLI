@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var rootButton: Button
     private lateinit var capabilityButton: Button
     private lateinit var capabilityReport: TextView
+    private lateinit var capabilityCopyButton: Button
     private lateinit var wifiOnlyButton: Button
     private lateinit var hotspotOnlyButton: Button
     private var wifiOnlySnapshot: String? = null
@@ -70,6 +71,7 @@ class MainActivity : Activity() {
         rootReport = makeText(13f, 0xFF26332F.toInt(), false)
         capabilityReport = makeText(13f, 0xFF26332F.toInt(), false)
         capabilityButton = button("فحص قدرات شريحة Wi-Fi والتعريف") { runUnprivilegedCapabilityProbe() }
+        capabilityCopyButton = button("نسخ تقرير قدرات Wi-Fi") { copyCapabilityReport() }
         wifiOnlyButton = button("1) تسجيل حالة Wi-Fi فقط") { captureNetworkMode(true) }
         hotspotOnlyButton = button("2) تسجيل حالة Hotspot فقط") { captureNetworkMode(false) }
         rootButton = button("مقارنة الحالتين") { compareNetworkModes() }
@@ -102,6 +104,7 @@ class MainActivity : Activity() {
             "يفحص خصائص الجهاز وواجهات الشبكة وملفات تعريف Wi-Fi المتاحة للتطبيق، ويحاول قراءة قائمة قدرات iw إن كانت الأداة موجودة. لا يشغّل Hotspot ولا يقطع اتصالك ولا يغيّر إعدادات النظام."
         ), params())
         content.addView(capabilityButton, params())
+        content.addView(capabilityCopyButton, params())
         content.addView(capabilityReport, cardParams())
 
         content.addView(heading("الوضع المتقدم — صلاحيات Root اختيارية"), params())
@@ -287,6 +290,17 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             "تعذر إجراء الفحص دون Root: ${e.javaClass.simpleName}: ${e.message ?: "خطأ غير معروف"}"
         }
+    }
+
+    private fun copyCapabilityReport() {
+        val report = capabilityReport.text?.toString()?.trim().orEmpty()
+        if (report.isEmpty() || report.startsWith("جارٍ فحص")) {
+            android.widget.Toast.makeText(this, "شغّل الفحص أولاً ثم انسخ التقرير.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("WiFi Plus capability report", report))
+        android.widget.Toast.makeText(this, "تم نسخ تقرير قدرات Wi-Fi. الصقه هنا في المحادثة.", android.widget.Toast.LENGTH_LONG).show()
     }
 
     /** Capture mutually exclusive Wi-Fi and hotspot modes separately. */
