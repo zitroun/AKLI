@@ -60,7 +60,7 @@ class MainActivity : Activity() {
         explanation = makeText(14f, 0xFF35423E.toInt(), false)
         nextStep = makeText(15f, 0xFF176B5B.toInt(), false)
         rootReport = makeText(13f, 0xFF26332F.toInt(), false)
-        rootButton = button("فحص Root وواجهات الشبكة") { inspectRootEnvironment() }
+        rootButton = button("فحص Wi-Fi وHotspot بعد تشغيلهما") { inspectRootEnvironment() }
 
         content.addView(connection, cardParams())
         content.addView(compatibility, cardParams())
@@ -86,8 +86,8 @@ class MainActivity : Activity() {
 
         content.addView(heading("الوضع المتقدم — صلاحيات Root اختيارية"), params())
         content.addView(info(
-            "ماذا يفعل الفحص؟",
-            "يطلب إذن Root من مدير الصلاحيات عند الضغط فقط، ثم يجري أوامر قراءة آمنة لا تغيّر إعدادات الهاتف: يتحقق من صلاحية Root، ويعرض أسماء واجهات الشبكة والمسارات وقواعد NAT وحالة تمرير IPv4. لن ينشئ قواعد توجيه أو يغيّر الشبكة في هذه المرحلة."
+            "طريقة الفحص الصحيحة",
+            "1) اتصل بشبكة Wi-Fi التي تريد إعادة بثها. 2) شغّل نقطة الاتصال من إعدادات الهاتف. 3) ارجع إلى التطبيق واضغط زر الفحص أدناه. سيجمع التطبيق أسماء واجهات Wi-Fi وHotspot وعناوينها والمسارات وحالة NAT وبيانات خدمات Wi-Fi وTethering. إذا أوقف الهاتف Wi-Fi عند تشغيل Hotspot فسيظهر ذلك في التقرير. الفحص لا يغيّر أي إعداد."
         ), params())
         content.addView(rootButton, params())
         content.addView(rootReport, cardParams())
@@ -205,6 +205,10 @@ class MainActivity : Activity() {
                 getprop ro.product.manufacturer
                 getprop ro.product.model
                 getprop ro.build.version.release
+                echo '=== WIFI SERVICE ==='
+                dumpsys wifi 2>&1 | grep -i -E 'wifi is|mWifiInfo|connected|interface|softap|ap state|ssid' | head -n 70
+                echo '=== TETHERING SERVICE ==='
+                dumpsys connectivity 2>&1 | grep -i -E 'tether|upstream|downstream|wlan|softap|interface|rndis' | head -n 100
                 echo '=== NETWORK LINKS ==='
                 ip -o link show 2>&1
                 echo '=== ADDRESSES ==='
@@ -215,6 +219,10 @@ class MainActivity : Activity() {
                 ip rule show 2>&1
                 echo '=== IPV4 FORWARD ==='
                 cat /proc/sys/net/ipv4/ip_forward 2>&1
+                echo '=== WIFI INTERFACES ==='
+                ls -l /sys/class/net 2>&1
+                echo '=== ROUTE DEFAULT ==='
+                ip route show default 2>&1
                 echo '=== IPTABLES FILTER ==='
                 iptables -S 2>&1
                 echo '=== IPTABLES NAT ==='
