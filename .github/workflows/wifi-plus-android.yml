@@ -45,3 +45,5 @@ jobs:
           if-no-files-found: error
 
 # Rebuild after adding non-root network snapshots.
+
+# Rebuild with copy-report action.
