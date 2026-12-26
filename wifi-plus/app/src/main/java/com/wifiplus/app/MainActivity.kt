@@ -30,6 +30,8 @@ class MainActivity : Activity() {
     private lateinit var nextStep: TextView
     private lateinit var rootReport: TextView
     private lateinit var rootButton: Button
+    private lateinit var capabilityButton: Button
+    private lateinit var capabilityReport: TextView
     private lateinit var wifiOnlyButton: Button
     private lateinit var hotspotOnlyButton: Button
     private var wifiOnlySnapshot: String? = null
@@ -66,6 +68,8 @@ class MainActivity : Activity() {
         explanation = makeText(14f, 0xFF35423E.toInt(), false)
         nextStep = makeText(15f, 0xFF176B5B.toInt(), false)
         rootReport = makeText(13f, 0xFF26332F.toInt(), false)
+        capabilityReport = makeText(13f, 0xFF26332F.toInt(), false)
+        capabilityButton = button("فحص قدرات شريحة Wi-Fi والتعريف") { runUnprivilegedCapabilityProbe() }
         wifiOnlyButton = button("1) تسجيل حالة Wi-Fi فقط") { captureNetworkMode(true) }
         hotspotOnlyButton = button("2) تسجيل حالة Hotspot فقط") { captureNetworkMode(false) }
         rootButton = button("مقارنة الحالتين") { compareNetworkModes() }
@@ -91,6 +95,14 @@ class MainActivity : Activity() {
         content.addView(button("فتح إعدادات Wi-Fi") {
             openSettings(Intent(Settings.ACTION_WIFI_SETTINGS))
         }, params())
+
+        content.addView(heading("فحص قدرات الشريحة والتعريف"), params())
+        content.addView(info(
+            "فحص قراءة فقط",
+            "يفحص خصائص الجهاز وواجهات الشبكة وملفات تعريف Wi-Fi المتاحة للتطبيق، ويحاول قراءة قائمة قدرات iw إن كانت الأداة موجودة. لا يشغّل Hotspot ولا يقطع اتصالك ولا يغيّر إعدادات النظام."
+        ), params())
+        content.addView(capabilityButton, params())
+        content.addView(capabilityReport, cardParams())
 
         content.addView(heading("الوضع المتقدم — صلاحيات Root اختيارية"), params())
         content.addView(info(
@@ -196,6 +208,84 @@ class MainActivity : Activity() {
                 "الخطوة التالية: افحص خيار مشاركة Wi-Fi الخاص بالشركة. Root لا يستطيع تعويض غياب دعم الراديو أو التعريف."
             else ->
                 "الخطوة التالية: جرّب مشاركة Wi-Fi في إعدادات الشركة ثم اختبر الاتصال من جهاز آخر."
+        }
+    }
+
+    /**
+     * Read-only, non-root probe for vendor Wi-Fi properties and driver-advertised
+     * interface combinations. This does not enable AP mode or alter networking.
+     */
+    private fun runUnprivilegedCapabilityProbe() {
+        if (rootScanRunning) return
+        rootScanRunning = true
+        capabilityButton.isEnabled = false
+        capabilityReport.text = "جارٍ فحص خصائص الجهاز والتعريف دون Root…"
+        Thread {
+            val script = """
+                echo '=== DEVICE PROPERTIES ==='
+                echo "manufacturer=$(getprop ro.product.manufacturer)"
+                echo "model=$(getprop ro.product.model)"
+                echo "device=$(getprop ro.product.device)"
+                echo "hardware=$(getprop ro.hardware)"
+                echo "board=$(getprop ro.product.board)"
+                echo "wifi_interface=$(getprop wifi.interface)"
+                echo "wifi_concurrent_interface=$(getprop wifi.concurrent.interface)"
+                getprop 2>/dev/null | grep -i -E 'wifi|wlan|wireless|bluetooth' | head -n 100
+                echo '=== NETWORK INTERFACES ==='
+                ls -la /sys/class/net 2>&1
+                echo '=== WIRELESS PROC ==='
+                cat /proc/net/wireless 2>&1
+                echo '=== DRIVER CAPABILITIES (IW) ==='
+                if command -v iw >/dev/null 2>&1; then
+                    iw list 2>&1 | grep -i -A 18 -B 3 -E 'valid interface combinations|#{ *managed|#{ *AP|software interface modes|Supported interface modes'
+                elif [ -x /system/bin/iw ]; then
+                    /system/bin/iw list 2>&1 | grep -i -A 18 -B 3 -E 'valid interface combinations|#{ *managed|#{ *AP|software interface modes|Supported interface modes'
+                else
+                    echo 'iw utility is not installed or not executable'
+                fi
+                echo '=== WIFI SYSFS HINTS ==='
+                for f in /sys/class/net/*/phy80211/name /sys/class/net/*/device/uevent /sys/class/net/*/uevent; do
+                    if [ -r "$f" ]; then echo "--- $f"; head -n 40 "$f"; fi
+                done
+            """.trimIndent()
+            val result = runShellReadOnly(script)
+            runOnUiThread {
+                capabilityReport.text = result
+                capabilityButton.isEnabled = true
+                rootScanRunning = false
+            }
+        }.start()
+    }
+
+    private fun runShellReadOnly(script: String): String {
+        return try {
+            val process = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            val started = System.currentTimeMillis()
+            while (true) {
+                while (reader.ready()) {
+                    val line = reader.readLine() ?: break
+                    if (output.length < 18000) output.append(line).append('\\n')
+                }
+                try {
+                    val exit = process.exitValue()
+                    if (exit != 0 && output.isEmpty()) output.append("انتهى الفحص برمز: ").append(exit)
+                    break
+                } catch (_: IllegalThreadStateException) {
+                    if (System.currentTimeMillis() - started > 12000L) {
+                        process.destroy()
+                        output.append("\\nانتهت مهلة الفحص.")
+                        break
+                    }
+                    Thread.sleep(80)
+                }
+            }
+            val text = output.toString().trim()
+            if (text.isEmpty()) "لم يُرجع النظام معلومات قابلة للقراءة."
+            else "$text\\n\\nملاحظة: غياب iw أو منع قراءة ملفات التعريف لا يثبت عدم دعم STA+AP؛ قد تكون معلومات التعريف محجوبة من الشركة المصنّعة."
+        } catch (e: Exception) {
+            "تعذر إجراء الفحص دون Root: ${e.javaClass.simpleName}: ${e.message ?: "خطأ غير معروف"}"
         }
     }
 
