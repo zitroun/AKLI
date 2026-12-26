@@ -71,7 +71,7 @@ class MainActivity : Activity() {
         rootReport = makeText(13f, 0xFF26332F.toInt(), false)
         capabilityReport = makeText(13f, 0xFF26332F.toInt(), false)
         capabilityButton = button("فحص قدرات شريحة Wi-Fi والتعريف") { runUnprivilegedCapabilityProbe() }
-        capabilityCopyButton = button("نسخ تقرير قدرات Wi-Fi") { copyCapabilityReport() }
+        capabilityCopyButton = button("نسخ تقرير فحص الشريحة والتعريف") { copyCapabilityReport() }
         wifiOnlyButton = button("1) تسجيل حالة Wi-Fi فقط") { captureNetworkMode(true) }
         hotspotOnlyButton = button("2) تسجيل حالة Hotspot فقط") { captureNetworkMode(false) }
         rootButton = button("مقارنة الحالتين") { compareNetworkModes() }
