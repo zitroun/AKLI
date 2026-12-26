@@ -245,7 +245,676 @@ class MainActivity : Activity() {
                 fi
                 echo '=== WIFI SYSFS HINTS ==='
                 for f in /sys/class/net/*/phy80211/name /sys/class/net/*/device/uevent /sys/class/net/*/uevent; do
-                    if [ -r "$f" ]; then echo "--- $f"; head -n 40 "$f"; fi
+                    if [ -r "${'
+                done
+            """.trimIndent()
+            val result = runShellReadOnly(script)
+            runOnUiThread {
+                capabilityReport.text = result
+                capabilityButton.isEnabled = true
+                rootScanRunning = false
+            }
+        }.start()
+    }
+
+    private fun runShellReadOnly(script: String): String {
+        return try {
+            val process = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            val started = System.currentTimeMillis()
+            while (true) {
+                while (reader.ready()) {
+                    val line = reader.readLine() ?: break
+                    if (output.length < 18000) output.append(line).append('\n')
+                }
+                try {
+                    val exit = process.exitValue()
+                    if (exit != 0 && output.isEmpty()) output.append("انتهى الفحص برمز: ").append(exit)
+                    break
+                } catch (_: IllegalThreadStateException) {
+                    if (System.currentTimeMillis() - started > 12000L) {
+                        process.destroy()
+                        output.append("\nانتهت مهلة الفحص.")
+                        break
+                    }
+                    Thread.sleep(80)
+                }
+            }
+            val text = output.toString().trim()
+            if (text.isEmpty()) "لم يُرجع النظام معلومات قابلة للقراءة."
+            else "$text\n\nملاحظة: غياب iw أو منع قراءة ملفات التعريف لا يثبت عدم دعم STA+AP؛ قد تكون معلومات التعريف محجوبة من الشركة المصنّعة."
+        } catch (e: Exception) {
+            "تعذر إجراء الفحص دون Root: ${e.javaClass.simpleName}: ${e.message ?: "خطأ غير معروف"}"
+        }
+    }
+
+    /** Capture mutually exclusive Wi-Fi and hotspot modes separately. */
+    private fun captureNetworkMode(wifiMode: Boolean) {
+        if (rootScanRunning) return
+        rootScanRunning = true
+        wifiOnlyButton.isEnabled = false
+        hotspotOnlyButton.isEnabled = false
+        rootButton.isEnabled = false
+        val label = if (wifiMode) "Wi-Fi فقط" else "Hotspot فقط"
+        rootReport.text = "جارٍ تسجيل حالة $label بصلاحيات Root الاختيارية…"
+        Thread {
+            val script = """
+                echo '=== MODE: $label ==='
+                id
+                getprop ro.product.manufacturer
+                getprop ro.product.model
+                getprop ro.build.version.release
+                echo '=== WIFI SERVICE ==='
+                dumpsys wifi 2>&1 | grep -i -E 'wifi is|mWifiInfo|connected|interface|softap|ap state|ssid' | head -n 90
+                echo '=== TETHERING SERVICE ==='
+                dumpsys connectivity 2>&1 | grep -i -E 'tether|upstream|downstream|wlan|softap|interface|rndis' | head -n 110
+                echo '=== LINKS ==='
+                ip -o link show 2>&1
+                echo '=== ADDRESSES ==='
+                ip -o addr show 2>&1
+                echo '=== ROUTES ==='
+                ip route show table all 2>&1
+                echo '=== RULES ==='
+                ip rule show 2>&1
+                echo '=== IPV4 FORWARD ==='
+                cat /proc/sys/net/ipv4/ip_forward 2>&1
+                echo '=== IPTABLES NAT ==='
+                iptables -t nat -S 2>&1
+            """.trimIndent()
+            val androidReport = captureAndroidSnapshot(label)
+            val rootReportText = runRootReadOnly(script)
+            val result = "=== فحص Android دون Root ===\n$androidReport\n\n=== فحص Root الاختياري ===\n$rootReportText"
+            runOnUiThread {
+                if (wifiMode) wifiOnlySnapshot = result else hotspotOnlySnapshot = result
+                rootReport.text = "$label — تم حفظ التقرير.\n\n$result"
+                wifiOnlyButton.isEnabled = true
+                hotspotOnlyButton.isEnabled = true
+                rootButton.isEnabled = true
+                rootScanRunning = false
+            }
+        }.start()
+    }
+
+    /** Collect diagnostics available to an ordinary app; no shell or root required. */
+    private fun captureAndroidSnapshot(mode: String): String {
+        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        val out = StringBuilder()
+        out.append("الوضع المسجل: ").append(mode).append('\n')
+        out.append("Wi-Fi radio enabled: ").append(wifi.isWifiEnabled).append('\n')
+        out.append("Android: ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT).append('\n')
+        val active = try { connectivityManager.activeNetwork } catch (_: Exception) { null }
+        out.append("Active network: ").append(active?.toString() ?: "غير متاح").append('\n')
+        val networks = try { connectivityManager.allNetworks } catch (_: Exception) { emptyArray<Network>() }
+        out.append("عدد الشبكات المرئية للتطبيق: ").append(networks.size).append('\n')
+        for ((index, network) in networks.withIndex()) {
+            out.append("\n[Network ").append(index + 1).append("] ").append(network).append('\n')
+            val caps = try { connectivityManager.getNetworkCapabilities(network) } catch (_: Exception) { null }
+            if (caps == null) {
+                out.append("Capabilities: غير متاحة\n")
+            } else {
+                out.append("Wi-Fi transport: ").append(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)).append('\n')
+                out.append("Cellular transport: ").append(caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)).append('\n')
+                out.append("Internet capability: ").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)).append('\n')
+                out.append("Validated internet: ").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)).append('\n')
+            }
+            val links = try { connectivityManager.getLinkProperties(network) } catch (_: Exception) { null }
+            if (links != null) {
+                out.append("Interface: ").append(links.interfaceName ?: "غير معلومة").append('\n')
+                out.append("Addresses: ").append(links.linkAddresses.joinToString { it.address.hostAddress ?: "?" }).append('\n')
+                out.append("Routes: ").append(links.routes.joinToString()).append('\n')
+                out.append("DNS: ").append(links.dnsServers.joinToString { it.hostAddress ?: "?" }).append('\n')
+            } else {
+                out.append("Link properties: غير متاحة\n")
+            }
+        }
+        out.append("\nتنبيه: Android 8.1 لا يتيح للتطبيق العادي قراءة حالة SoftAP ومسارات التمرير كاملة عبر واجهة عامة. لذلك لا يُعد غياب شبكة Wi-Fi من هذه القائمة دليلاً قاطعاً على عجز العتاد عن STA/AP.")
+        return out.toString()
+    }
+
+    private fun copyReportToClipboard() {
+        val reportText = rootReport.text?.toString()?.trim().orEmpty()
+        if (reportText.isEmpty()) {
+            android.widget.Toast.makeText(this, "لا يوجد تقرير لنسخه. سجّل الحالتين أولاً.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("WiFi Plus network report", reportText))
+        android.widget.Toast.makeText(this, "تم نسخ التقرير. يمكنك لصقه هنا في المحادثة.", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun compareNetworkModes() {
+        val wifi = wifiOnlySnapshot
+        val hotspot = hotspotOnlySnapshot
+        rootReport.text = if (wifi == null || hotspot == null) {
+            "يجب تسجيل الحالتين أولاً: Wi-Fi فقط (1)، ثم Hotspot فقط (2)."
+        } else {
+            "=== تقرير Wi-Fi فقط ===\n$wifi\n\n=== تقرير Hotspot فقط ===\n$hotspot\n\nقارن واجهات الشبكة وعناوين IP والمسارات بين الوضعين. اختفاء واجهة Wi-Fi في وضع Hotspot يعني أن النظام/التعريف لا يسمح بالتزامن حالياً."
+        }
+    }
+
+    private fun runRootReadOnly(script: String): String {
+        return try {
+            val process = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            val started = System.currentTimeMillis()
+            while (true) {
+                while (reader.ready()) {
+                    val line = reader.readLine() ?: break
+                    if (output.length < 14000) output.append(line).append('\n')
+                }
+                try {
+                    val exit = process.exitValue()
+                    if (exit != 0 && output.isEmpty()) output.append("فشل أمر Root برمز: ").append(exit)
+                    break
+                } catch (_: IllegalThreadStateException) {
+                    if (System.currentTimeMillis() - started > 18000L) {
+                        process.destroy()
+                        output.append("\nانتهت مهلة الفحص.")
+                        break
+                    }
+                    Thread.sleep(100)
+                }
+            }
+            val text = output.toString().trim()
+            if (text.contains("uid=0")) {
+                "تم الحصول على Root بنجاح. الفحص للقراءة فقط ولا يغيّر إعدادات الشبكة.\n\n$text"
+            } else {
+                "لم يتم منح Root أو لا يوجد مدير Root مثبت. لم يتم إجراء أي تغيير.\n\n$text"
+            }
+        } catch (e: Exception) {
+            "تعذر تشغيل فحص Root: ${e.javaClass.simpleName}: ${e.message ?: "خطأ غير معروف"}\nلم يتم تغيير إعدادات الشبكة."
+        }
+    }
+
+    private fun observeNetworks() {
+        callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                runOnUiThread { inspectDevice() }
+            }
+            override fun onLost(network: Network) {
+                runOnUiThread { inspectDevice() }
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                runOnUiThread { inspectDevice() }
+            }
+        }
+        try {
+            connectivityManager.registerNetworkCallback(NetworkRequest.Builder().build(), callback!!)
+        } catch (_: Exception) {
+            callback = null
+        }
+    }
+
+    private fun openSettings(intent: Intent) {
+        try {
+            if (intent.resolveActivity(packageManager) != null) startActivity(intent)
+            else startActivity(Intent(Settings.ACTION_SETTINGS))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) { }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::connection.isInitialized) inspectDevice()
+    }
+
+    override fun onDestroy() {
+        callback?.let {
+            try { connectivityManager.unregisterNetworkCallback(it) } catch (_: Exception) { }
+        }
+        super.onDestroy()
+    }
+}
+}f" ]; then echo "--- ${'
+                done
+            """.trimIndent()
+            val result = runShellReadOnly(script)
+            runOnUiThread {
+                capabilityReport.text = result
+                capabilityButton.isEnabled = true
+                rootScanRunning = false
+            }
+        }.start()
+    }
+
+    private fun runShellReadOnly(script: String): String {
+        return try {
+            val process = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            val started = System.currentTimeMillis()
+            while (true) {
+                while (reader.ready()) {
+                    val line = reader.readLine() ?: break
+                    if (output.length < 18000) output.append(line).append('\n')
+                }
+                try {
+                    val exit = process.exitValue()
+                    if (exit != 0 && output.isEmpty()) output.append("انتهى الفحص برمز: ").append(exit)
+                    break
+                } catch (_: IllegalThreadStateException) {
+                    if (System.currentTimeMillis() - started > 12000L) {
+                        process.destroy()
+                        output.append("\nانتهت مهلة الفحص.")
+                        break
+                    }
+                    Thread.sleep(80)
+                }
+            }
+            val text = output.toString().trim()
+            if (text.isEmpty()) "لم يُرجع النظام معلومات قابلة للقراءة."
+            else "$text\n\nملاحظة: غياب iw أو منع قراءة ملفات التعريف لا يثبت عدم دعم STA+AP؛ قد تكون معلومات التعريف محجوبة من الشركة المصنّعة."
+        } catch (e: Exception) {
+            "تعذر إجراء الفحص دون Root: ${e.javaClass.simpleName}: ${e.message ?: "خطأ غير معروف"}"
+        }
+    }
+
+    /** Capture mutually exclusive Wi-Fi and hotspot modes separately. */
+    private fun captureNetworkMode(wifiMode: Boolean) {
+        if (rootScanRunning) return
+        rootScanRunning = true
+        wifiOnlyButton.isEnabled = false
+        hotspotOnlyButton.isEnabled = false
+        rootButton.isEnabled = false
+        val label = if (wifiMode) "Wi-Fi فقط" else "Hotspot فقط"
+        rootReport.text = "جارٍ تسجيل حالة $label بصلاحيات Root الاختيارية…"
+        Thread {
+            val script = """
+                echo '=== MODE: $label ==='
+                id
+                getprop ro.product.manufacturer
+                getprop ro.product.model
+                getprop ro.build.version.release
+                echo '=== WIFI SERVICE ==='
+                dumpsys wifi 2>&1 | grep -i -E 'wifi is|mWifiInfo|connected|interface|softap|ap state|ssid' | head -n 90
+                echo '=== TETHERING SERVICE ==='
+                dumpsys connectivity 2>&1 | grep -i -E 'tether|upstream|downstream|wlan|softap|interface|rndis' | head -n 110
+                echo '=== LINKS ==='
+                ip -o link show 2>&1
+                echo '=== ADDRESSES ==='
+                ip -o addr show 2>&1
+                echo '=== ROUTES ==='
+                ip route show table all 2>&1
+                echo '=== RULES ==='
+                ip rule show 2>&1
+                echo '=== IPV4 FORWARD ==='
+                cat /proc/sys/net/ipv4/ip_forward 2>&1
+                echo '=== IPTABLES NAT ==='
+                iptables -t nat -S 2>&1
+            """.trimIndent()
+            val androidReport = captureAndroidSnapshot(label)
+            val rootReportText = runRootReadOnly(script)
+            val result = "=== فحص Android دون Root ===\n$androidReport\n\n=== فحص Root الاختياري ===\n$rootReportText"
+            runOnUiThread {
+                if (wifiMode) wifiOnlySnapshot = result else hotspotOnlySnapshot = result
+                rootReport.text = "$label — تم حفظ التقرير.\n\n$result"
+                wifiOnlyButton.isEnabled = true
+                hotspotOnlyButton.isEnabled = true
+                rootButton.isEnabled = true
+                rootScanRunning = false
+            }
+        }.start()
+    }
+
+    /** Collect diagnostics available to an ordinary app; no shell or root required. */
+    private fun captureAndroidSnapshot(mode: String): String {
+        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        val out = StringBuilder()
+        out.append("الوضع المسجل: ").append(mode).append('\n')
+        out.append("Wi-Fi radio enabled: ").append(wifi.isWifiEnabled).append('\n')
+        out.append("Android: ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT).append('\n')
+        val active = try { connectivityManager.activeNetwork } catch (_: Exception) { null }
+        out.append("Active network: ").append(active?.toString() ?: "غير متاح").append('\n')
+        val networks = try { connectivityManager.allNetworks } catch (_: Exception) { emptyArray<Network>() }
+        out.append("عدد الشبكات المرئية للتطبيق: ").append(networks.size).append('\n')
+        for ((index, network) in networks.withIndex()) {
+            out.append("\n[Network ").append(index + 1).append("] ").append(network).append('\n')
+            val caps = try { connectivityManager.getNetworkCapabilities(network) } catch (_: Exception) { null }
+            if (caps == null) {
+                out.append("Capabilities: غير متاحة\n")
+            } else {
+                out.append("Wi-Fi transport: ").append(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)).append('\n')
+                out.append("Cellular transport: ").append(caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)).append('\n')
+                out.append("Internet capability: ").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)).append('\n')
+                out.append("Validated internet: ").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)).append('\n')
+            }
+            val links = try { connectivityManager.getLinkProperties(network) } catch (_: Exception) { null }
+            if (links != null) {
+                out.append("Interface: ").append(links.interfaceName ?: "غير معلومة").append('\n')
+                out.append("Addresses: ").append(links.linkAddresses.joinToString { it.address.hostAddress ?: "?" }).append('\n')
+                out.append("Routes: ").append(links.routes.joinToString()).append('\n')
+                out.append("DNS: ").append(links.dnsServers.joinToString { it.hostAddress ?: "?" }).append('\n')
+            } else {
+                out.append("Link properties: غير متاحة\n")
+            }
+        }
+        out.append("\nتنبيه: Android 8.1 لا يتيح للتطبيق العادي قراءة حالة SoftAP ومسارات التمرير كاملة عبر واجهة عامة. لذلك لا يُعد غياب شبكة Wi-Fi من هذه القائمة دليلاً قاطعاً على عجز العتاد عن STA/AP.")
+        return out.toString()
+    }
+
+    private fun copyReportToClipboard() {
+        val reportText = rootReport.text?.toString()?.trim().orEmpty()
+        if (reportText.isEmpty()) {
+            android.widget.Toast.makeText(this, "لا يوجد تقرير لنسخه. سجّل الحالتين أولاً.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("WiFi Plus network report", reportText))
+        android.widget.Toast.makeText(this, "تم نسخ التقرير. يمكنك لصقه هنا في المحادثة.", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun compareNetworkModes() {
+        val wifi = wifiOnlySnapshot
+        val hotspot = hotspotOnlySnapshot
+        rootReport.text = if (wifi == null || hotspot == null) {
+            "يجب تسجيل الحالتين أولاً: Wi-Fi فقط (1)، ثم Hotspot فقط (2)."
+        } else {
+            "=== تقرير Wi-Fi فقط ===\n$wifi\n\n=== تقرير Hotspot فقط ===\n$hotspot\n\nقارن واجهات الشبكة وعناوين IP والمسارات بين الوضعين. اختفاء واجهة Wi-Fi في وضع Hotspot يعني أن النظام/التعريف لا يسمح بالتزامن حالياً."
+        }
+    }
+
+    private fun runRootReadOnly(script: String): String {
+        return try {
+            val process = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            val started = System.currentTimeMillis()
+            while (true) {
+                while (reader.ready()) {
+                    val line = reader.readLine() ?: break
+                    if (output.length < 14000) output.append(line).append('\n')
+                }
+                try {
+                    val exit = process.exitValue()
+                    if (exit != 0 && output.isEmpty()) output.append("فشل أمر Root برمز: ").append(exit)
+                    break
+                } catch (_: IllegalThreadStateException) {
+                    if (System.currentTimeMillis() - started > 18000L) {
+                        process.destroy()
+                        output.append("\nانتهت مهلة الفحص.")
+                        break
+                    }
+                    Thread.sleep(100)
+                }
+            }
+            val text = output.toString().trim()
+            if (text.contains("uid=0")) {
+                "تم الحصول على Root بنجاح. الفحص للقراءة فقط ولا يغيّر إعدادات الشبكة.\n\n$text"
+            } else {
+                "لم يتم منح Root أو لا يوجد مدير Root مثبت. لم يتم إجراء أي تغيير.\n\n$text"
+            }
+        } catch (e: Exception) {
+            "تعذر تشغيل فحص Root: ${e.javaClass.simpleName}: ${e.message ?: "خطأ غير معروف"}\nلم يتم تغيير إعدادات الشبكة."
+        }
+    }
+
+    private fun observeNetworks() {
+        callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                runOnUiThread { inspectDevice() }
+            }
+            override fun onLost(network: Network) {
+                runOnUiThread { inspectDevice() }
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                runOnUiThread { inspectDevice() }
+            }
+        }
+        try {
+            connectivityManager.registerNetworkCallback(NetworkRequest.Builder().build(), callback!!)
+        } catch (_: Exception) {
+            callback = null
+        }
+    }
+
+    private fun openSettings(intent: Intent) {
+        try {
+            if (intent.resolveActivity(packageManager) != null) startActivity(intent)
+            else startActivity(Intent(Settings.ACTION_SETTINGS))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) { }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::connection.isInitialized) inspectDevice()
+    }
+
+    override fun onDestroy() {
+        callback?.let {
+            try { connectivityManager.unregisterNetworkCallback(it) } catch (_: Exception) { }
+        }
+        super.onDestroy()
+    }
+}
+}f"; head -n 40 "${'
+                done
+            """.trimIndent()
+            val result = runShellReadOnly(script)
+            runOnUiThread {
+                capabilityReport.text = result
+                capabilityButton.isEnabled = true
+                rootScanRunning = false
+            }
+        }.start()
+    }
+
+    private fun runShellReadOnly(script: String): String {
+        return try {
+            val process = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            val started = System.currentTimeMillis()
+            while (true) {
+                while (reader.ready()) {
+                    val line = reader.readLine() ?: break
+                    if (output.length < 18000) output.append(line).append('\n')
+                }
+                try {
+                    val exit = process.exitValue()
+                    if (exit != 0 && output.isEmpty()) output.append("انتهى الفحص برمز: ").append(exit)
+                    break
+                } catch (_: IllegalThreadStateException) {
+                    if (System.currentTimeMillis() - started > 12000L) {
+                        process.destroy()
+                        output.append("\nانتهت مهلة الفحص.")
+                        break
+                    }
+                    Thread.sleep(80)
+                }
+            }
+            val text = output.toString().trim()
+            if (text.isEmpty()) "لم يُرجع النظام معلومات قابلة للقراءة."
+            else "$text\n\nملاحظة: غياب iw أو منع قراءة ملفات التعريف لا يثبت عدم دعم STA+AP؛ قد تكون معلومات التعريف محجوبة من الشركة المصنّعة."
+        } catch (e: Exception) {
+            "تعذر إجراء الفحص دون Root: ${e.javaClass.simpleName}: ${e.message ?: "خطأ غير معروف"}"
+        }
+    }
+
+    /** Capture mutually exclusive Wi-Fi and hotspot modes separately. */
+    private fun captureNetworkMode(wifiMode: Boolean) {
+        if (rootScanRunning) return
+        rootScanRunning = true
+        wifiOnlyButton.isEnabled = false
+        hotspotOnlyButton.isEnabled = false
+        rootButton.isEnabled = false
+        val label = if (wifiMode) "Wi-Fi فقط" else "Hotspot فقط"
+        rootReport.text = "جارٍ تسجيل حالة $label بصلاحيات Root الاختيارية…"
+        Thread {
+            val script = """
+                echo '=== MODE: $label ==='
+                id
+                getprop ro.product.manufacturer
+                getprop ro.product.model
+                getprop ro.build.version.release
+                echo '=== WIFI SERVICE ==='
+                dumpsys wifi 2>&1 | grep -i -E 'wifi is|mWifiInfo|connected|interface|softap|ap state|ssid' | head -n 90
+                echo '=== TETHERING SERVICE ==='
+                dumpsys connectivity 2>&1 | grep -i -E 'tether|upstream|downstream|wlan|softap|interface|rndis' | head -n 110
+                echo '=== LINKS ==='
+                ip -o link show 2>&1
+                echo '=== ADDRESSES ==='
+                ip -o addr show 2>&1
+                echo '=== ROUTES ==='
+                ip route show table all 2>&1
+                echo '=== RULES ==='
+                ip rule show 2>&1
+                echo '=== IPV4 FORWARD ==='
+                cat /proc/sys/net/ipv4/ip_forward 2>&1
+                echo '=== IPTABLES NAT ==='
+                iptables -t nat -S 2>&1
+            """.trimIndent()
+            val androidReport = captureAndroidSnapshot(label)
+            val rootReportText = runRootReadOnly(script)
+            val result = "=== فحص Android دون Root ===\n$androidReport\n\n=== فحص Root الاختياري ===\n$rootReportText"
+            runOnUiThread {
+                if (wifiMode) wifiOnlySnapshot = result else hotspotOnlySnapshot = result
+                rootReport.text = "$label — تم حفظ التقرير.\n\n$result"
+                wifiOnlyButton.isEnabled = true
+                hotspotOnlyButton.isEnabled = true
+                rootButton.isEnabled = true
+                rootScanRunning = false
+            }
+        }.start()
+    }
+
+    /** Collect diagnostics available to an ordinary app; no shell or root required. */
+    private fun captureAndroidSnapshot(mode: String): String {
+        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        val out = StringBuilder()
+        out.append("الوضع المسجل: ").append(mode).append('\n')
+        out.append("Wi-Fi radio enabled: ").append(wifi.isWifiEnabled).append('\n')
+        out.append("Android: ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT).append('\n')
+        val active = try { connectivityManager.activeNetwork } catch (_: Exception) { null }
+        out.append("Active network: ").append(active?.toString() ?: "غير متاح").append('\n')
+        val networks = try { connectivityManager.allNetworks } catch (_: Exception) { emptyArray<Network>() }
+        out.append("عدد الشبكات المرئية للتطبيق: ").append(networks.size).append('\n')
+        for ((index, network) in networks.withIndex()) {
+            out.append("\n[Network ").append(index + 1).append("] ").append(network).append('\n')
+            val caps = try { connectivityManager.getNetworkCapabilities(network) } catch (_: Exception) { null }
+            if (caps == null) {
+                out.append("Capabilities: غير متاحة\n")
+            } else {
+                out.append("Wi-Fi transport: ").append(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)).append('\n')
+                out.append("Cellular transport: ").append(caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)).append('\n')
+                out.append("Internet capability: ").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)).append('\n')
+                out.append("Validated internet: ").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)).append('\n')
+            }
+            val links = try { connectivityManager.getLinkProperties(network) } catch (_: Exception) { null }
+            if (links != null) {
+                out.append("Interface: ").append(links.interfaceName ?: "غير معلومة").append('\n')
+                out.append("Addresses: ").append(links.linkAddresses.joinToString { it.address.hostAddress ?: "?" }).append('\n')
+                out.append("Routes: ").append(links.routes.joinToString()).append('\n')
+                out.append("DNS: ").append(links.dnsServers.joinToString { it.hostAddress ?: "?" }).append('\n')
+            } else {
+                out.append("Link properties: غير متاحة\n")
+            }
+        }
+        out.append("\nتنبيه: Android 8.1 لا يتيح للتطبيق العادي قراءة حالة SoftAP ومسارات التمرير كاملة عبر واجهة عامة. لذلك لا يُعد غياب شبكة Wi-Fi من هذه القائمة دليلاً قاطعاً على عجز العتاد عن STA/AP.")
+        return out.toString()
+    }
+
+    private fun copyReportToClipboard() {
+        val reportText = rootReport.text?.toString()?.trim().orEmpty()
+        if (reportText.isEmpty()) {
+            android.widget.Toast.makeText(this, "لا يوجد تقرير لنسخه. سجّل الحالتين أولاً.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("WiFi Plus network report", reportText))
+        android.widget.Toast.makeText(this, "تم نسخ التقرير. يمكنك لصقه هنا في المحادثة.", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun compareNetworkModes() {
+        val wifi = wifiOnlySnapshot
+        val hotspot = hotspotOnlySnapshot
+        rootReport.text = if (wifi == null || hotspot == null) {
+            "يجب تسجيل الحالتين أولاً: Wi-Fi فقط (1)، ثم Hotspot فقط (2)."
+        } else {
+            "=== تقرير Wi-Fi فقط ===\n$wifi\n\n=== تقرير Hotspot فقط ===\n$hotspot\n\nقارن واجهات الشبكة وعناوين IP والمسارات بين الوضعين. اختفاء واجهة Wi-Fi في وضع Hotspot يعني أن النظام/التعريف لا يسمح بالتزامن حالياً."
+        }
+    }
+
+    private fun runRootReadOnly(script: String): String {
+        return try {
+            val process = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            val started = System.currentTimeMillis()
+            while (true) {
+                while (reader.ready()) {
+                    val line = reader.readLine() ?: break
+                    if (output.length < 14000) output.append(line).append('\n')
+                }
+                try {
+                    val exit = process.exitValue()
+                    if (exit != 0 && output.isEmpty()) output.append("فشل أمر Root برمز: ").append(exit)
+                    break
+                } catch (_: IllegalThreadStateException) {
+                    if (System.currentTimeMillis() - started > 18000L) {
+                        process.destroy()
+                        output.append("\nانتهت مهلة الفحص.")
+                        break
+                    }
+                    Thread.sleep(100)
+                }
+            }
+            val text = output.toString().trim()
+            if (text.contains("uid=0")) {
+                "تم الحصول على Root بنجاح. الفحص للقراءة فقط ولا يغيّر إعدادات الشبكة.\n\n$text"
+            } else {
+                "لم يتم منح Root أو لا يوجد مدير Root مثبت. لم يتم إجراء أي تغيير.\n\n$text"
+            }
+        } catch (e: Exception) {
+            "تعذر تشغيل فحص Root: ${e.javaClass.simpleName}: ${e.message ?: "خطأ غير معروف"}\nلم يتم تغيير إعدادات الشبكة."
+        }
+    }
+
+    private fun observeNetworks() {
+        callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                runOnUiThread { inspectDevice() }
+            }
+            override fun onLost(network: Network) {
+                runOnUiThread { inspectDevice() }
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                runOnUiThread { inspectDevice() }
+            }
+        }
+        try {
+            connectivityManager.registerNetworkCallback(NetworkRequest.Builder().build(), callback!!)
+        } catch (_: Exception) {
+            callback = null
+        }
+    }
+
+    private fun openSettings(intent: Intent) {
+        try {
+            if (intent.resolveActivity(packageManager) != null) startActivity(intent)
+            else startActivity(Intent(Settings.ACTION_SETTINGS))
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) { }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::connection.isInitialized) inspectDevice()
+    }
+
+    override fun onDestroy() {
+        callback?.let {
+            try { connectivityManager.unregisterNetworkCallback(it) } catch (_: Exception) { }
+        }
+        super.onDestroy()
+    }
+}
+}f"; fi
                 done
             """.trimIndent()
             val result = runShellReadOnly(script)
