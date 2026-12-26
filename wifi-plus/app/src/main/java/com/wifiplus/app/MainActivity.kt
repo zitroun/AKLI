@@ -229,7 +229,9 @@ class MainActivity : Activity() {
                 echo '=== IPTABLES NAT ==='
                 iptables -t nat -S 2>&1
             """.trimIndent()
-            val result = runRootReadOnly(script)
+            val androidReport = captureAndroidSnapshot(label)
+            val rootReportText = runRootReadOnly(script)
+            val result = "=== فحص Android دون Root ===\n$androidReport\n\n=== فحص Root الاختياري ===\n$rootReportText"
             runOnUiThread {
                 if (wifiMode) wifiOnlySnapshot = result else hotspotOnlySnapshot = result
                 rootReport.text = "$label — تم حفظ التقرير.\n\n$result"
@@ -239,6 +241,42 @@ class MainActivity : Activity() {
                 rootScanRunning = false
             }
         }.start()
+    }
+
+    /** Collect diagnostics available to an ordinary app; no shell or root required. */
+    private fun captureAndroidSnapshot(mode: String): String {
+        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        val out = StringBuilder()
+        out.append("الوضع المسجل: ").append(mode).append('\n')
+        out.append("Wi-Fi radio enabled: ").append(wifi.isWifiEnabled).append('\n')
+        out.append("Android: ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT).append('\n')
+        val active = try { connectivityManager.activeNetwork } catch (_: Exception) { null }
+        out.append("Active network: ").append(active?.toString() ?: "غير متاح").append('\n')
+        val networks = try { connectivityManager.allNetworks } catch (_: Exception) { emptyArray<Network>() }
+        out.append("عدد الشبكات المرئية للتطبيق: ").append(networks.size).append('\n')
+        for ((index, network) in networks.withIndex()) {
+            out.append("\n[Network ").append(index + 1).append("] ").append(network).append('\n')
+            val caps = try { connectivityManager.getNetworkCapabilities(network) } catch (_: Exception) { null }
+            if (caps == null) {
+                out.append("Capabilities: غير متاحة\n")
+            } else {
+                out.append("Wi-Fi transport: ").append(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)).append('\n')
+                out.append("Cellular transport: ").append(caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)).append('\n')
+                out.append("Internet capability: ").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)).append('\n')
+                out.append("Validated internet: ").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)).append('\n')
+            }
+            val links = try { connectivityManager.getLinkProperties(network) } catch (_: Exception) { null }
+            if (links != null) {
+                out.append("Interface: ").append(links.interfaceName ?: "غير معلومة").append('\n')
+                out.append("Addresses: ").append(links.linkAddresses.joinToString { it.address.hostAddress ?: "?" }).append('\n')
+                out.append("Routes: ").append(links.routes.joinToString()).append('\n')
+                out.append("DNS: ").append(links.dnsServers.joinToString { it.hostAddress ?: "?" }).append('\n')
+            } else {
+                out.append("Link properties: غير متاحة\n")
+            }
+        }
+        out.append("\nتنبيه: Android 8.1 لا يتيح للتطبيق العادي قراءة حالة SoftAP ومسارات التمرير كاملة عبر واجهة عامة. لذلك لا يُعد غياب شبكة Wi-Fi من هذه القائمة دليلاً قاطعاً على عجز العتاد عن STA/AP.")
+        return out.toString()
     }
 
     private fun compareNetworkModes() {
