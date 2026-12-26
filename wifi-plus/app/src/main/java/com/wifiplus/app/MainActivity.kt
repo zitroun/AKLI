@@ -28,6 +28,10 @@ class MainActivity : Activity() {
     private lateinit var nextStep: TextView
     private lateinit var rootReport: TextView
     private lateinit var rootButton: Button
+    private lateinit var wifiOnlyButton: Button
+    private lateinit var hotspotOnlyButton: Button
+    private var wifiOnlySnapshot: String? = null
+    private var hotspotOnlySnapshot: String? = null
     private lateinit var connectivityManager: ConnectivityManager
     private var callback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var rootScanRunning = false
@@ -60,7 +64,9 @@ class MainActivity : Activity() {
         explanation = makeText(14f, 0xFF35423E.toInt(), false)
         nextStep = makeText(15f, 0xFF176B5B.toInt(), false)
         rootReport = makeText(13f, 0xFF26332F.toInt(), false)
-        rootButton = button("فحص Wi-Fi وHotspot بعد تشغيلهما") { inspectRootEnvironment() }
+        wifiOnlyButton = button("1) تسجيل حالة Wi-Fi فقط") { captureNetworkMode(true) }
+        hotspotOnlyButton = button("2) تسجيل حالة Hotspot فقط") { captureNetworkMode(false) }
+        rootButton = button("مقارنة الحالتين") { compareNetworkModes() }
 
         content.addView(connection, cardParams())
         content.addView(compatibility, cardParams())
@@ -87,8 +93,10 @@ class MainActivity : Activity() {
         content.addView(heading("الوضع المتقدم — صلاحيات Root اختيارية"), params())
         content.addView(info(
             "طريقة الفحص الصحيحة",
-            "1) اتصل بشبكة Wi-Fi التي تريد إعادة بثها. 2) شغّل نقطة الاتصال من إعدادات الهاتف. 3) ارجع إلى التطبيق واضغط زر الفحص أدناه. سيجمع التطبيق أسماء واجهات Wi-Fi وHotspot وعناوينها والمسارات وحالة NAT وبيانات خدمات Wi-Fi وTethering. إذا أوقف الهاتف Wi-Fi عند تشغيل Hotspot فسيظهر ذلك في التقرير. الفحص لا يغيّر أي إعداد."
+            "بما أن هاتفك يطفئ أحد الوضعين تلقائياً، سنفحصهما بالتتابع لا معاً: اتصل بشبكة Wi-Fi فقط ثم اضغط (1). بعد حفظ التقرير، أطفئ Wi-Fi وشغّل Hotspot فقط ثم اضغط (2). بعدها اضغط مقارنة الحالتين. الفحص للقراءة فقط."
         ), params())
+        content.addView(wifiOnlyButton, params())
+        content.addView(hotspotOnlyButton, params())
         content.addView(rootButton, params())
         content.addView(rootReport, cardParams())
         content.addView(info(
@@ -188,28 +196,27 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * Read-only Root diagnostics. No routing, firewall, forwarding or tethering
-     * settings are modified. Every command is informational and bounded.
-     */
-    private fun inspectRootEnvironment() {
+    /** Capture mutually exclusive Wi-Fi and hotspot modes separately. */
+    private fun captureNetworkMode(wifiMode: Boolean) {
         if (rootScanRunning) return
         rootScanRunning = true
+        wifiOnlyButton.isEnabled = false
+        hotspotOnlyButton.isEnabled = false
         rootButton.isEnabled = false
-        rootReport.text = "جارٍ طلب إذن Root وفحص بيئة الشبكة… وافق من نافذة مدير Root إن ظهرت."
+        val label = if (wifiMode) "Wi-Fi فقط" else "Hotspot فقط"
+        rootReport.text = "جارٍ تسجيل حالة $label بصلاحيات Root الاختيارية…"
         Thread {
             val script = """
-                echo '=== ROOT IDENTITY ==='
+                echo '=== MODE: $label ==='
                 id
-                echo '=== DEVICE ==='
                 getprop ro.product.manufacturer
                 getprop ro.product.model
                 getprop ro.build.version.release
                 echo '=== WIFI SERVICE ==='
-                dumpsys wifi 2>&1 | grep -i -E 'wifi is|mWifiInfo|connected|interface|softap|ap state|ssid' | head -n 70
+                dumpsys wifi 2>&1 | grep -i -E 'wifi is|mWifiInfo|connected|interface|softap|ap state|ssid' | head -n 90
                 echo '=== TETHERING SERVICE ==='
-                dumpsys connectivity 2>&1 | grep -i -E 'tether|upstream|downstream|wlan|softap|interface|rndis' | head -n 100
-                echo '=== NETWORK LINKS ==='
+                dumpsys connectivity 2>&1 | grep -i -E 'tether|upstream|downstream|wlan|softap|interface|rndis' | head -n 110
+                echo '=== LINKS ==='
                 ip -o link show 2>&1
                 echo '=== ADDRESSES ==='
                 ip -o addr show 2>&1
@@ -219,24 +226,29 @@ class MainActivity : Activity() {
                 ip rule show 2>&1
                 echo '=== IPV4 FORWARD ==='
                 cat /proc/sys/net/ipv4/ip_forward 2>&1
-                echo '=== WIFI INTERFACES ==='
-                ls -l /sys/class/net 2>&1
-                echo '=== ROUTE DEFAULT ==='
-                ip route show default 2>&1
-                echo '=== IPTABLES FILTER ==='
-                iptables -S 2>&1
                 echo '=== IPTABLES NAT ==='
                 iptables -t nat -S 2>&1
-                echo '=== NFTABLES ==='
-                command -v nft 2>&1
             """.trimIndent()
             val result = runRootReadOnly(script)
             runOnUiThread {
-                rootReport.text = result
+                if (wifiMode) wifiOnlySnapshot = result else hotspotOnlySnapshot = result
+                rootReport.text = "$label — تم حفظ التقرير.\n\n$result"
+                wifiOnlyButton.isEnabled = true
+                hotspotOnlyButton.isEnabled = true
                 rootButton.isEnabled = true
                 rootScanRunning = false
             }
         }.start()
+    }
+
+    private fun compareNetworkModes() {
+        val wifi = wifiOnlySnapshot
+        val hotspot = hotspotOnlySnapshot
+        rootReport.text = if (wifi == null || hotspot == null) {
+            "يجب تسجيل الحالتين أولاً: Wi-Fi فقط (1)، ثم Hotspot فقط (2)."
+        } else {
+            "=== تقرير Wi-Fi فقط ===\n$wifi\n\n=== تقرير Hotspot فقط ===\n$hotspot\n\nقارن واجهات الشبكة وعناوين IP والمسارات بين الوضعين. اختفاء واجهة Wi-Fi في وضع Hotspot يعني أن النظام/التعريف لا يسمح بالتزامن حالياً."
+        }
     }
 
     private fun runRootReadOnly(script: String): String {
